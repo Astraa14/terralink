@@ -17,10 +17,19 @@ class AuthService extends ChangeNotifier {
   bool get isLoading => _isLoading;
   String? get lastError => _lastError;
 
-  SupabaseClient get _client => Supabase.instance.client;
+  SupabaseClient? _supabaseClient;
 
-  AuthService() {
-    if (!SupabaseConfig.isConfigured) return;
+  SupabaseClient get _client => _supabaseClient!;
+
+  AuthService({bool enableSupabase = true}) {
+    if (!enableSupabase || !SupabaseConfig.isConfigured) return;
+
+    try {
+      _supabaseClient = Supabase.instance.client;
+    } on Object {
+      // Supabase has not been initialized (e.g. offline boot or widget tests).
+      return;
+    }
 
     final session = _client.auth.currentSession;
     if (session != null) {
@@ -159,7 +168,7 @@ class AuthService extends ChangeNotifier {
     _lastError = null;
     _setLoading(true);
 
-    if (SupabaseConfig.isConfigured) {
+    if (_supabaseClient != null) {
       try {
         final response = await _client.auth.signInAnonymously();
         _currentUser = UserProfile(
@@ -190,7 +199,7 @@ class AuthService extends ChangeNotifier {
 
   Future<void> signOut() async {
     try {
-      if (SupabaseConfig.isConfigured) {
+      if (_supabaseClient != null) {
         await _client.auth.signOut();
       }
     } catch (_) {}
@@ -199,7 +208,7 @@ class AuthService extends ChangeNotifier {
   }
 
   bool _ensureConfigured() {
-    if (SupabaseConfig.isConfigured) return true;
+    if (SupabaseConfig.isConfigured && _supabaseClient != null) return true;
     _lastError =
         'Supabase is not configured yet. Add your URL and key in supabase_config.dart.';
     notifyListeners();

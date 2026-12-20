@@ -26,19 +26,39 @@ Future<void> main() async {
 }
 
 class TerraLinkApp extends StatefulWidget {
-  const TerraLinkApp({super.key});
+  final AuthService? authService;
+
+  const TerraLinkApp({super.key, this.authService});
 
   @override
   State<TerraLinkApp> createState() => _TerraLinkAppState();
 }
 
 class _TerraLinkAppState extends State<TerraLinkApp> {
-  final AuthService _authService = AuthService();
+  late final AuthService _authService;
+  late final bool _ownsAuthService;
 
   @override
   void initState() {
     super.initState();
-    _authService.addListener(() => setState(() {}));
+    _ownsAuthService = widget.authService == null;
+    _authService = widget.authService ?? AuthService();
+    _authService.addListener(_onAuthChanged);
+  }
+
+  void _onAuthChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
+  void dispose() {
+    _authService.removeListener(_onAuthChanged);
+    if (_ownsAuthService) {
+      _authService.dispose();
+    }
+    super.dispose();
   }
 
   @override
