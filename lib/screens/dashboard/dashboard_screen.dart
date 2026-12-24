@@ -53,12 +53,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _btService.addListener(() => setState(() {}));
     _automationEngine.addListener(() => setState(() {}));
 
-    _btService.onDataReceivedCallback = (temp, hum, npk, moisture) {
+    _btService.onTelemetryReceived = (reading) {
       setState(() {
-        _currentTemp = temp;
-        _currentHumidity = hum;
-        _currentNPK = npk.toDouble();
-        _currentMoisture = moisture.toDouble();
+        _currentTemp = reading.temperature;
+        _currentHumidity = reading.humidity;
+        _currentNPK = reading.npk.toDouble();
+        _currentMoisture = reading.moisture.toDouble();
+        if (reading.ph != null) _currentPH = reading.ph!;
+        if (reading.ec != null) _currentEC = reading.ec!;
         _isDemoMode = false;
         _updateRealTimeHistory();
         _automationEngine.evaluateRules(

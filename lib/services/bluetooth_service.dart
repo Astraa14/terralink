@@ -13,7 +13,29 @@ enum BluetoothConnectionState {
   error,
 }
 
+class BluetoothSensorReading {
+  final double temperature;
+  final double humidity;
+  final int npk;
+  final int moisture;
+  final double? ph;
+  final double? ec;
+
+  const BluetoothSensorReading({
+    required this.temperature,
+    required this.humidity,
+    required this.npk,
+    required this.moisture,
+    this.ph,
+    this.ec,
+  });
+
+  bool get hasExtendedSoilMetrics => ph != null && ec != null;
+}
+
 class BluetoothManagerService extends ChangeNotifier {
+  static const int maxBufferLength = 4096;
+
   // ─── State ───────────────────────────────────────
   BluetoothState bluetoothState = BluetoothState.UNKNOWN;
   BluetoothDevice? connectedDevice;
@@ -30,13 +52,18 @@ class BluetoothManagerService extends ChangeNotifier {
 
   final List<String> sentCommandLogs = [];
   String _buffer = '';
+  StreamSubscription<BluetoothState>? _stateSubscription;
+  BluetoothSensorReading? latestReading;
 
   Function(double temp, double humidity, int npk, int moisture)?
       onDataReceivedCallback;
+  void Function(BluetoothSensorReading reading)? onTelemetryReceived;
 
   // ─── Constructor ─────────────────────────────────
-  BluetoothManagerService() {
-    requestPermissions();
+  BluetoothManagerService({bool requestPermissionsOnInit = true}) {
+    if (requestPermissionsOnInit) {
+      requestPermissions();
+    }
   }
 
   // ─── Derived getters ─────────────────────────────
@@ -75,7 +102,8 @@ class BluetoothManagerService extends ChangeNotifier {
         getPairedDevices();
       }
 
-      FlutterBluetoothSerial.instance
+      _stateSubscription?.cancel();
+      _stateSubscription = FlutterBluetoothSerial.instance
           .onStateChanged()
           .listen((BluetoothState s) {
         bluetoothState = s;
@@ -180,28 +208,98 @@ class BluetoothManagerService extends ChangeNotifier {
   }
 
   // ─── Data receive ────────────────────────────────
-  void _onDataReceived(Uint8List data) {
-    String incoming = ascii.decode(data);
-    _buffer += incoming;
+  @visibleForTesting
+  int get bufferedLength => _buffer.length;
 
-    if (_buffer.contains('\n')) {
-      List<String> lines = _buffer.split('\n');
-      String completeLine = lines.first.trim();
-      _buffer = lines.length > 1 ? lines.sublist(1).join('\n') : '';
+  @visibleForTesting
+  void processIncomingBytes(Uint8List data) => _onDataReceived(data);
 
-      if (completeLine.isNotEmpty) {
-        List<String> values = completeLine.split(',');
-        if (values.length == 4) {
-          double? temp = double.tryParse(values[0]);
-          double? hum = double.tryParse(values[1]);
-          int? npk = int.tryParse(values[2]);
-          int? moist = int.tryParse(values[3]);
+  /// Parses a single trimmed CSV telemetry line in either legacy 4-field
+  /// (`temp,hum,npk,moist`) or extended 6-field (`temp,hum,npk,moist,ph,ec`)
+  /// format. Returns `null` when malformed or containing non-finite values.
+  static BluetoothSensorReading? parseTelemetryLine(String line) {
+    final trimmed = line.trim();
+    if (trimmed.isEmpty) return null;
 
-          if (temp != null && hum != null && npk != null && moist != null) {
-            onDataReceivedCallback?.call(temp, hum, npk, moist);
-          }
-        }
+    final values = trimmed.split(',').map((v) => v.trim()).toList();
+    if (values.length != 4 && values.length != 6) {
+      return null;
+    }
+
+    final temp = double.tryParse(values[0]);
+    final hum = double.tryParse(values[1]);
+    final npk = int.tryParse(values[2]);
+    final moist = int.tryParse(values[3]);
+
+    if (temp == null ||
+        hum == null ||
+        npk == null ||
+        moist == null ||
+        !temp.isFinite ||
+        !hum.isFinite) {
+      return null;
+    }
+
+    double? ph;
+    double? ec;
+    if (values.length == 6) {
+      ph = double.tryParse(values[4]);
+      ec = double.tryParse(values[5]);
+      if (ph == null || ec == null || !ph.isFinite || !ec.isFinite) {
+        return null;
       }
     }
+
+    return BluetoothSensorReading(
+      temperature: temp,
+      humidity: hum,
+      npk: npk,
+      moisture: moist,
+      ph: ph,
+      ec: ec,
+    );
+  }
+
+  void _onDataReceived(Uint8List data) {
+    final incoming = utf8.decode(data, allowMalformed: true);
+    _buffer += incoming;
+
+    while (true) {
+      final newlineIndex = _buffer.indexOf('\n');
+      if (newlineIndex == -1) break;
+
+      final completeLine = _buffer.substring(0, newlineIndex).trim();
+      _buffer = _buffer.substring(newlineIndex + 1);
+
+      if (completeLine.isNotEmpty) {
+        _processTelemetryLine(completeLine);
+      }
+    }
+
+    // Discard runaway partial frames that exceed the cap without a newline.
+    if (_buffer.length > maxBufferLength) {
+      _buffer = '';
+    }
+  }
+
+  void _processTelemetryLine(String line) {
+    final reading = parseTelemetryLine(line);
+    if (reading == null) return;
+
+    latestReading = reading;
+    onDataReceivedCallback?.call(
+      reading.temperature,
+      reading.humidity,
+      reading.npk,
+      reading.moisture,
+    );
+    onTelemetryReceived?.call(reading);
+  }
+
+  @override
+  void dispose() {
+    _stateSubscription?.cancel();
+    connection?.dispose();
+    super.dispose();
   }
 }
